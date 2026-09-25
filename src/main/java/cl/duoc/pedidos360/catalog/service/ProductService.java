@@ -1,0 +1,121 @@
+package cl.duoc.pedidos360.catalog.service;
+
+import cl.duoc.pedidos360.catalog.dto.CatalogSummary;
+import cl.duoc.pedidos360.catalog.dto.ProductRequest;
+import cl.duoc.pedidos360.catalog.dto.StockMovementRequest;
+import cl.duoc.pedidos360.catalog.exception.BusinessRuleException;
+import cl.duoc.pedidos360.catalog.exception.NotFoundException;
+import cl.duoc.pedidos360.catalog.model.Product;
+import cl.duoc.pedidos360.catalog.repository.ProductRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.List;
+
+@Service
+public class ProductService {
+
+    public static final int LOW_STOCK_THRESHOLD = 5;
+
+    private final ProductRepository repository;
+
+    public ProductService(ProductRepository repository) {
+        this.repository = repository;
+    }
+
+    @Transactional(readOnly = true)
+    public List<Product> findAll(boolean onlyActive) {
+        return onlyActive ? repository.findByActiveTrueOrderByNameAsc() : repository.findAllByOrderByNameAsc();
+    }
+
+    @Transactional(readOnly = true)
+    public Product findById(Long id) {
+        return repository.findById(id)
+                .orElseThrow(() -> new NotFoundException("Producto " + id + " no existe"));
+    }
+
+    @Transactional
+    public Product create(ProductRequest request) {
+        if (repository.existsBySkuIgnoreCase(request.sku().trim())) {
+            throw new BusinessRuleException("Ya existe un producto con SKU " + request.sku());
+        }
+        Product product = new Product();
+        apply(product, request);
+        return repository.save(product);
+    }
+
+    @Transactional
+    public Product update(Long id, ProductRequest request) {
+        Product product = findById(id);
+        if (repository.existsBySkuIgnoreCaseAndIdNot(request.sku().trim(), id)) {
+            throw new BusinessRuleException("Ya existe otro producto con SKU " + request.sku());
+        }
+        apply(product, request);
+        return repository.save(product);
+    }
+
+    @Transactional
+    public void delete(Long id) {
+        repository.delete(findById(id));
+    }
+
+    @Transactional
+    public Product adjustStock(Long id, int delta) {
+        Product product = findById(id);
+        int newStock = product.getStock() + delta;
+        if (newStock < 0) {
+            throw new BusinessRuleException("El stock de " + product.getName() + " no puede quedar negativo (actual: "
+                    + product.getStock() + ", ajuste: " + delta + ")");
+        }
+        product.setStock(newStock);
+        return repository.save(product);
+    }
+
+    /**
+     * Descuenta stock de varios productos de forma atómica: si alguno no alcanza,
+     * la transacción completa se revierte y no se descuenta nada.
+     */
+    @Transactional
+    public List<Product> decrease(StockMovementRequest request) {
+        return request.items().stream().map(item -> {
+            Product product = findById(item.productId());
+            if (!product.getActive()) {
+                throw new BusinessRuleException("El producto " + product.getName() + " está inactivo");
+            }
+            if (product.getStock() < item.quantity()) {
+                throw new BusinessRuleException("Stock insuficiente para " + product.getName() + ": disponible "
+                        + product.getStock() + ", solicitado " + item.quantity());
+            }
+            product.setStock(product.getStock() - item.quantity());
+            return repository.save(product);
+        }).toList();
+    }
+
+    /** Devuelve stock (por ejemplo, al cancelar un pedido ya aceptado). */
+    @Transactional
+    public List<Product> increase(StockMovementRequest request) {
+        return request.items().stream().map(item -> {
+            Product product = findById(item.productId());
+            product.setStock(product.getStock() + item.quantity());
+            return repository.save(product);
+        }).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public CatalogSummary summary() {
+        return new CatalogSummary(
+                repository.count(),
+                repository.countByActiveTrue(),
+                repository.countByStockLessThanEqual(LOW_STOCK_THRESHOLD),
+                LOW_STOCK_THRESHOLD);
+    }
+
+    private void apply(Product product, ProductRequest request) {
+        product.setSku(request.sku().trim().toUpperCase());
+        product.setName(request.name().trim());
+        product.setDescription(request.description());
+        product.setPrice(request.price());
+        product.setStock(request.stock());
+        product.setActive(request.active() == null || request.active());
+    }
+}

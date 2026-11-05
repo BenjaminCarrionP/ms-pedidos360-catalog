@@ -24,6 +24,18 @@ Errores en JSON: 400 (validación), 404 (no existe), 409 (SKU duplicado, stock i
 
 Si la tabla está vacía al arrancar, se cargan 6 productos de ejemplo (`config/DataSeeder.java`).
 
+## Mensajería (RabbitMQ)
+
+Catalog es **productor**. Cuando una salida de stock (ajuste negativo o descuento al aceptar un pedido) deja
+un producto con 5 unidades o menos, `ProductService` publica un evento de dominio de Spring
+(`LowStockDetectedEvent`) y `LowStockMessageProducer` lo envía, después del commit, a `pedidos360.eventos`
+(topic) con la clave `catalogo.stock.bajo`. Lo consume `ms-pedidos360-notifications`, que registra la alerta
+para los operadores.
+
+- Nombres en `application.yml` (`pedidos360.messaging`); configuración en `messaging/config/RabbitMessagingConfig`.
+- Si el descuento se revierte, no hay alerta; si RabbitMQ no responde, el movimiento de stock no se ve afectado.
+- Los mensajes que el broker no puede enrutar se registran y se guardan en `pedidos360.no-entregados.dlq`.
+
 ## Ejecutar en local
 
 Requiere JDK 21. Sin perfil usa H2 en memoria (modo PostgreSQL).
@@ -33,7 +45,8 @@ Requiere JDK 21. Sin perfil usa H2 en memoria (modo PostgreSQL).
 ```
 
 En la nube: `SPRING_PROFILES_ACTIVE=postgres` con `DB_URL`, `DB_USERNAME` y `DB_PASSWORD`
-(ver `application-postgres.properties`).
+(ver `application-postgres.yml`), y `RABBITMQ_ADDRESSES`, `RABBITMQ_USERNAME` y `RABBITMQ_PASSWORD`
+para el clúster RabbitMQ.
 
 ## Pruebas
 
@@ -43,3 +56,6 @@ En la nube: `SPRING_PROFILES_ACTIVE=postgres` con `DB_URL`, `DB_USERNAME` y `DB_
 
 `ProductControllerTests` (6): listado, creación y SKU duplicado, validación, 404, descuento atómico
 (si un producto no alcanza, no se descuenta ninguno) y ajuste que no permite stock negativo.
+
+`LowStockMessagingTests` (6): alerta al quedar en el umbral, sin alerta al reponer o si no baja del umbral,
+sin alerta si el descuento se revierte y stock intacto con el broker caído.

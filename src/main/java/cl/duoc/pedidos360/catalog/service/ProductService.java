@@ -3,10 +3,12 @@ package cl.duoc.pedidos360.catalog.service;
 import cl.duoc.pedidos360.catalog.dto.CatalogSummary;
 import cl.duoc.pedidos360.catalog.dto.ProductRequest;
 import cl.duoc.pedidos360.catalog.dto.StockMovementRequest;
+import cl.duoc.pedidos360.catalog.event.LowStockDetectedEvent;
 import cl.duoc.pedidos360.catalog.exception.BusinessRuleException;
 import cl.duoc.pedidos360.catalog.exception.NotFoundException;
 import cl.duoc.pedidos360.catalog.model.Product;
 import cl.duoc.pedidos360.catalog.repository.ProductRepository;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -18,9 +20,15 @@ public class ProductService {
     public static final int LOW_STOCK_THRESHOLD = 5;
 
     private final ProductRepository repository;
+    private final ApplicationEventPublisher events;
 
-    public ProductService(ProductRepository repository) {
+    /**
+     * {@code events} es el publicador de eventos de Spring: el servicio solo anuncia "quedó poco stock";
+     * la capa de mensajería lo envía a RabbitMQ después del commit.
+     */
+    public ProductService(ProductRepository repository, ApplicationEventPublisher events) {
         this.repository = repository;
+        this.events = events;
     }
 
     @Transactional(readOnly = true)
@@ -68,7 +76,11 @@ public class ProductService {
                     + product.getStock() + ", ajuste: " + delta + ")");
         }
         product.setStock(newStock);
-        return repository.save(product);
+        Product saved = repository.save(product);
+        if (delta < 0) {
+            announceIfLowStock(saved);
+        }
+        return saved;
     }
 
     /**
@@ -87,7 +99,9 @@ public class ProductService {
                         + product.getStock() + ", solicitado " + item.quantity());
             }
             product.setStock(product.getStock() - item.quantity());
-            return repository.save(product);
+            Product saved = repository.save(product);
+            announceIfLowStock(saved);
+            return saved;
         }).toList();
     }
 
@@ -108,6 +122,13 @@ public class ProductService {
                 repository.countByActiveTrue(),
                 repository.countByStockLessThanEqual(LOW_STOCK_THRESHOLD),
                 LOW_STOCK_THRESHOLD);
+    }
+
+    /** Una salida de stock que deja el producto en el umbral o por debajo genera una alerta para los operadores. */
+    private void announceIfLowStock(Product product) {
+        if (product.getStock() <= LOW_STOCK_THRESHOLD) {
+            events.publishEvent(LowStockDetectedEvent.of(product, LOW_STOCK_THRESHOLD));
+        }
     }
 
     private void apply(Product product, ProductRequest request) {

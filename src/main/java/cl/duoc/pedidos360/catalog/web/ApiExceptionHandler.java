@@ -3,6 +3,7 @@ package cl.duoc.pedidos360.catalog.web;
 import cl.duoc.pedidos360.catalog.exception.BusinessRuleException;
 import cl.duoc.pedidos360.catalog.exception.NotFoundException;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -26,6 +27,12 @@ public class ApiExceptionHandler {
     @ExceptionHandler(BusinessRuleException.class)
     public ResponseEntity<Map<String, Object>> business(BusinessRuleException ex, HttpServletRequest req) {
         return error(HttpStatus.CONFLICT, ex.getMessage(), req);
+    }
+
+    /** Otro movimiento tenía bloqueado el mismo producto y la espera se agotó. */
+    @ExceptionHandler(ConcurrencyFailureException.class)
+    public ResponseEntity<Map<String, Object>> concurrency(ConcurrencyFailureException ex, HttpServletRequest req) {
+        return error(HttpStatus.CONFLICT, "El stock está siendo modificado por otra operación; intenta nuevamente", req);
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

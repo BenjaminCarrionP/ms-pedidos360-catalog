@@ -59,3 +59,12 @@ para el clúster RabbitMQ.
 
 `LowStockMessagingTests` (6): alerta al quedar en el umbral, sin alerta al reponer o si no baja del umbral,
 sin alerta si el descuento se revierte y stock intacto con el broker caído.
+
+`StockConcurrencyTests` (2): 20 descuentos simultáneos sobre el mismo producto no pierden actualizaciones, y
+dos pedidos con los mismos productos en distinto orden no se bloquean entre sí (deadlock).
+
+## Concurrencia
+
+Los movimientos de stock (ajuste, descuento y reposición) leen cada producto con `SELECT … FOR UPDATE`
+(`ProductRepository.findByIdForUpdate`), siempre en orden de id para evitar bloqueos mutuos. Así dos pedidos
+aceptados a la vez no se pisan el stock. Si la espera se agota, responde 409.

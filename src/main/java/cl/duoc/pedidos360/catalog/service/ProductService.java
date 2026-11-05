@@ -12,7 +12,9 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Comparator;
 import java.util.List;
+import java.util.stream.Stream;
 
 @Service
 public class ProductService {
@@ -69,7 +71,7 @@ public class ProductService {
 
     @Transactional
     public Product adjustStock(Long id, int delta) {
-        Product product = findById(id);
+        Product product = findForUpdate(id);
         int newStock = product.getStock() + delta;
         if (newStock < 0) {
             throw new BusinessRuleException("El stock de " + product.getName() + " no puede quedar negativo (actual: "
@@ -86,11 +88,12 @@ public class ProductService {
     /**
      * Descuenta stock de varios productos de forma atómica: si alguno no alcanza,
      * la transacción completa se revierte y no se descuenta nada.
+     * Cada producto se bloquea hasta el commit, siempre en orden de id (ver {@link #inLockOrder}).
      */
     @Transactional
     public List<Product> decrease(StockMovementRequest request) {
-        return request.items().stream().map(item -> {
-            Product product = findById(item.productId());
+        return inLockOrder(request).map(item -> {
+            Product product = findForUpdate(item.productId());
             if (!product.getActive()) {
                 throw new BusinessRuleException("El producto " + product.getName() + " está inactivo");
             }
@@ -108,11 +111,24 @@ public class ProductService {
     /** Devuelve stock (por ejemplo, al cancelar un pedido ya aceptado). */
     @Transactional
     public List<Product> increase(StockMovementRequest request) {
-        return request.items().stream().map(item -> {
-            Product product = findById(item.productId());
+        return inLockOrder(request).map(item -> {
+            Product product = findForUpdate(item.productId());
             product.setStock(product.getStock() + item.quantity());
             return repository.save(product);
         }).toList();
+    }
+
+    /**
+     * Los productos de un movimiento se bloquean siempre en el mismo orden (por id). Si un pedido bloqueara
+     * 1 y luego 2 mientras otro bloquea 2 y luego 1, cada uno esperaría al otro para siempre (deadlock).
+     */
+    private static Stream<StockMovementRequest.Item> inLockOrder(StockMovementRequest request) {
+        return request.items().stream().sorted(Comparator.comparing(StockMovementRequest.Item::productId));
+    }
+
+    private Product findForUpdate(Long id) {
+        return repository.findByIdForUpdate(id)
+                .orElseThrow(() -> new NotFoundException("Producto " + id + " no existe"));
     }
 
     @Transactional(readOnly = true)

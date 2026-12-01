@@ -4,6 +4,9 @@ import cl.duoc.pedidos360.catalog.dto.CatalogSummary;
 import cl.duoc.pedidos360.catalog.dto.ProductRequest;
 import cl.duoc.pedidos360.catalog.dto.StockMovementRequest;
 import cl.duoc.pedidos360.catalog.event.LowStockDetectedEvent;
+import cl.duoc.pedidos360.catalog.event.RequestActor;
+import cl.duoc.pedidos360.catalog.event.StockChangedEvent;
+import cl.duoc.pedidos360.catalog.event.StockChangedEvent.Reason;
 import cl.duoc.pedidos360.catalog.exception.BusinessRuleException;
 import cl.duoc.pedidos360.catalog.exception.NotFoundException;
 import cl.duoc.pedidos360.catalog.model.Product;
@@ -51,7 +54,9 @@ public class ProductService {
         }
         Product product = new Product();
         apply(product, request);
-        return repository.save(product);
+        Product saved = repository.save(product);
+        announceStockChange(saved, null, Reason.PRODUCTO_CREADO);
+        return saved;
     }
 
     @Transactional
@@ -60,13 +65,18 @@ public class ProductService {
         if (repository.existsBySkuIgnoreCaseAndIdNot(request.sku().trim(), id)) {
             throw new BusinessRuleException("Ya existe otro producto con SKU " + request.sku());
         }
+        Integer previousStock = product.getStock();
         apply(product, request);
-        return repository.save(product);
+        Product saved = repository.save(product);
+        announceStockChange(saved, previousStock, Reason.PRODUCTO_ACTUALIZADO);
+        return saved;
     }
 
     @Transactional
     public void delete(Long id) {
-        repository.delete(findById(id));
+        Product product = findById(id);
+        repository.delete(product);
+        announceStockChange(product, product.getStock(), Reason.PRODUCTO_ELIMINADO);
     }
 
     @Transactional
@@ -77,8 +87,10 @@ public class ProductService {
             throw new BusinessRuleException("El stock de " + product.getName() + " no puede quedar negativo (actual: "
                     + product.getStock() + ", ajuste: " + delta + ")");
         }
+        int previousStock = product.getStock();
         product.setStock(newStock);
         Product saved = repository.save(product);
+        announceStockChange(saved, previousStock, Reason.AJUSTE_MANUAL);
         if (delta < 0) {
             announceIfLowStock(saved);
         }
@@ -101,8 +113,10 @@ public class ProductService {
                 throw new BusinessRuleException("Stock insuficiente para " + product.getName() + ": disponible "
                         + product.getStock() + ", solicitado " + item.quantity());
             }
-            product.setStock(product.getStock() - item.quantity());
+            int previousStock = product.getStock();
+            product.setStock(previousStock - item.quantity());
             Product saved = repository.save(product);
+            announceStockChange(saved, previousStock, Reason.VENTA);
             announceIfLowStock(saved);
             return saved;
         }).toList();
@@ -113,8 +127,11 @@ public class ProductService {
     public List<Product> increase(StockMovementRequest request) {
         return inLockOrder(request).map(item -> {
             Product product = findForUpdate(item.productId());
-            product.setStock(product.getStock() + item.quantity());
-            return repository.save(product);
+            int previousStock = product.getStock();
+            product.setStock(previousStock + item.quantity());
+            Product saved = repository.save(product);
+            announceStockChange(saved, previousStock, Reason.REPOSICION);
+            return saved;
         }).toList();
     }
 
@@ -145,6 +162,15 @@ public class ProductService {
         if (product.getStock() <= LOW_STOCK_THRESHOLD) {
             events.publishEvent(LowStockDetectedEvent.of(product, LOW_STOCK_THRESHOLD));
         }
+    }
+
+    /**
+     * Todo cambio de inventario se anuncia como evento de dominio. La capa de streaming lo publica en Kafka
+     * (tópico compactado por producto) después del commit: reportería y auditoría lo consumen en tiempo real.
+     */
+    private void announceStockChange(Product product, Integer previousStock, Reason reason) {
+        events.publishEvent(StockChangedEvent.of(product, previousStock, reason, LOW_STOCK_THRESHOLD,
+                RequestActor.current()));
     }
 
     private void apply(Product product, ProductRequest request) {

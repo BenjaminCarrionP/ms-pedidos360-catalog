@@ -27,6 +27,25 @@ spring:
     template:
       mandatory: true
 
+  # Clúster Kafka (3 brokers). El cliente conoce los tres: si uno cae, obtiene la metadata de otro.
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092,localhost:9093,localhost:9094}
+    client-id: ms-pedidos360-catalog
+    producer:
+      # Serializadores: key String (productId) y value JSON (ver KafkaStreamingConfig).
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all                 # el líder confirma cuando las réplicas en sincronía (min.insync.replicas=2) lo tienen
+      retries: 2147483647       # reintenta errores transitorios hasta delivery.timeout.ms
+      compression-type: lz4     # menos red y disco; lz4 es rápido y no necesita librerías nativas
+      batch-size: 16384
+      properties:
+        enable.idempotence: true            # los reintentos no duplican mensajes ni cambian el orden
+        max.in.flight.requests.per.connection: 5
+        linger.ms: 5                        # agrupa en lotes los eventos que llegan juntos (p. ej. una venta de 3 productos)
+        delivery.timeout.ms: 30000          # tiempo total para entregar (incluye reintentos)
+        request.timeout.ms: 10000
+        max.block.ms: 5000                  # sin brokers, falla en 5 s en vez de bloquear el hilo 60 s
+
 catalog:
   seed: true
 
@@ -44,6 +63,14 @@ pedidos360:
       undelivered: no-entregados
     queues:
       undelivered: pedidos360.no-entregados.dlq
+
+  # -------------------------------------------------------------------------------------------
+  # Streaming (Kafka): el tópico lo crea y configura ms-pedidos360-kafka-admin
+  # (3 particiones, 3 réplicas, cleanup.policy=compact). Consumidores: reporting y audit.
+  # -------------------------------------------------------------------------------------------
+  kafka:
+    inventory-topic: pedidos360.inventario.stock
+    snapshot-on-startup: ${KAFKA_SNAPSHOT_ON_STARTUP:true}
 
 management:
   endpoints:
